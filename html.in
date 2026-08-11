@@ -1,0 +1,829 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Harsh Builds — Magic Wand</title>
+<style>
+  * { box-sizing: border-box; }
+
+  html, body {
+    margin: 0;
+    background: #000;
+    overflow: hidden;
+    font-family: 'Segoe UI', system-ui, sans-serif;
+    color: #eee;
+    height: 100%;
+    width: 100%;
+  }
+
+  video { display: none; }
+
+  canvas#output_canvas {
+    position: absolute;
+    top: 0; left: 0;
+    transform: scaleX(-1);
+  }
+
+  #hud {
+    position: fixed;
+    top: 0; left: 0;
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 20px 12px;
+    pointer-events: none;
+    z-index: 10;
+  }
+
+  #title {
+    font-size: 22px;
+    font-weight: 700;
+    letter-spacing: 1.5px;
+    margin-bottom: 12px;
+    background: linear-gradient(90deg, #ffd9f2, #c9a8ff, #9adfff, #ffd9f2);
+    background-size: 300% auto;
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    animation: shimmer 6s linear infinite;
+    text-shadow: 0 2px 20px rgba(180, 120, 255, 0.35);
+  }
+
+  @keyframes shimmer {
+    to { background-position: 300% center; }
+  }
+
+  #modes {
+    display: flex;
+    gap: 10px;
+    pointer-events: all;
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+
+  .mode-btn {
+    background: rgba(20, 12, 35, 0.5);
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    color: #e6d9ff;
+    padding: 8px 15px;
+    border-radius: 999px;
+    font-size: 13px;
+    cursor: pointer;
+    backdrop-filter: blur(8px);
+    transition: all 0.25s ease;
+  }
+
+  .mode-btn span {
+    opacity: 0.5;
+    margin-left: 6px;
+    font-size: 11px;
+  }
+
+  .mode-btn:hover {
+    background: rgba(70, 35, 100, 0.65);
+    transform: translateY(-1px);
+  }
+
+  .mode-btn.active {
+    background: linear-gradient(135deg, #b07aff, #ff8ad1);
+    color: #1a0330;
+    border-color: transparent;
+    font-weight: 600;
+    box-shadow: 0 4px 18px rgba(180, 100, 255, 0.45);
+  }
+
+  #hint {
+    position: fixed;
+    bottom: 18px; left: 50%;
+    transform: translateX(-50%);
+    z-index: 10;
+    background: rgba(12, 8, 22, 0.55);
+    border: 1px solid rgba(180, 150, 255, 0.3);
+    border-radius: 999px;
+    padding: 9px 20px;
+    font-size: 12.5px;
+    text-align: center;
+    backdrop-filter: blur(8px);
+    max-width: 90%;
+    pointer-events: none;
+  }
+
+  #status {
+    position: fixed;
+    top: 18px; right: 18px;
+    z-index: 10;
+    background: rgba(12, 8, 22, 0.5);
+    border: 1px solid rgba(180, 150, 255, 0.25);
+    border-radius: 999px;
+    padding: 7px 14px;
+    font-size: 11.5px;
+    letter-spacing: 0.3px;
+    backdrop-filter: blur(8px);
+    pointer-events: none;
+  }
+
+  #loading {
+    position: fixed;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 16px;
+    background: #000;
+    z-index: 30;
+    font-size: 14px;
+    color: #d8c8ff;
+    transition: opacity 0.4s ease;
+  }
+
+  #loading.hidden { opacity: 0; pointer-events: none; }
+
+  .spinner {
+    width: 38px; height: 38px;
+    border-radius: 50%;
+    border: 3px solid rgba(255,255,255,0.12);
+    border-top-color: #c98bff;
+    animation: spin 0.85s linear infinite;
+  }
+
+  @keyframes spin { to { transform: rotate(360deg); } }
+</style>
+</head>
+<body>
+  <video id="input_video" playsinline></video>
+  <canvas id="output_canvas"></canvas>
+
+  <div id="hud">
+    <div id="title">✦ Harsh Builds — Magic Wand ✦</div>
+    <div id="modes">
+      <button class="mode-btn active" data-mode="flower">🌸 Flower <span>1</span></button>
+      <button class="mode-btn" data-mode="star">✦ Star <span>2</span></button>
+      <button class="mode-btn" data-mode="doodle">🎨 Doodle <span>3</span></button>
+      <button class="mode-btn" data-mode="aura">🌙 Aura <span>4</span></button>
+    </div>
+  </div>
+
+  <div id="status">Starting camera…</div>
+  <div id="hint">Point to bloom a flower bouquet • Pinch for stars • Draw with two fingers • Open palm for aura • Fist to clear</div>
+
+  <div id="loading">
+    <div class="spinner"></div>
+    <div>Summoning the camera…</div>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+
+  <script>
+  (function () {
+    const videoElement = document.getElementById('input_video');
+    const canvasElement = document.getElementById('output_canvas');
+    const ctx = canvasElement.getContext('2d');
+    const statusEl = document.getElementById('status');
+    const hintEl = document.getElementById('hint');
+    const loadingEl = document.getElementById('loading');
+
+    function resize() {
+      canvasElement.width = window.innerWidth;
+      canvasElement.height = window.innerHeight;
+    }
+    resize();
+    window.addEventListener('resize', resize);
+
+    // ================= Mode state =================
+    let mode = 'flower'; // flower | star | doodle | aura
+    document.querySelectorAll('.mode-btn').forEach(btn => {
+      btn.addEventListener('click', () => setMode(btn.dataset.mode));
+    });
+    function setMode(m) {
+      mode = m;
+      document.querySelectorAll('.mode-btn').forEach(b => b.classList.toggle('active', b.dataset.mode === m));
+      endActiveRibbons();
+    }
+    document.addEventListener('keydown', (e) => {
+      if (e.key === '1') setMode('flower');
+      if (e.key === '2') setMode('star');
+      if (e.key === '3') setMode('doodle');
+      if (e.key === '4') setMode('aura');
+    });
+
+    // ================= Utility =================
+    function dist(a, b) { return Math.hypot(a.x - b.x, a.y - b.y); }
+    function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+    function easeOutBack(t) {
+      const c1 = 1.70158, c3 = c1 + 1;
+      t = clamp(t, 0, 1);
+      return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2);
+    }
+    function easeOutElastic(t) {
+      const c4 = (2 * Math.PI) / 3;
+      t = clamp(t, 0, 1);
+      return t === 0 ? 0 : t === 1 ? 1 : Math.pow(2, -8 * t) * Math.sin((t * 8 - 0.75) * c4) + 1;
+    }
+
+    // Warm, floral-leaning palette plus jewel tones for variety
+    const FLOWER_HUES = [340, 320, 300, 15, 45, 190, 275, 350, 5];
+    function pickFlowerHue() { return FLOWER_HUES[Math.floor(Math.random() * FLOWER_HUES.length)]; }
+    const HUES = [300, 280, 200, 170, 45, 330];
+    function pickHue() { return HUES[Math.floor(Math.random() * HUES.length)]; }
+    let globalHue = 0;
+
+    // ================= Entity stores =================
+    let flowers = [];
+    let stars = [];
+    let ribbons = [];
+    let activeRibbon = { L: null, R: null };
+    let auraPulses = [];
+    let flashes = [];
+
+    // ================= Gesture detection =================
+    function fingerExtended(lm, tip, pip) {
+      const wrist = lm[0];
+      return dist(lm[tip], wrist) > dist(lm[pip], wrist) * 1.08;
+    }
+    function isPointing(lm) {
+      return fingerExtended(lm, 8, 6) && !fingerExtended(lm, 12, 10) &&
+             !fingerExtended(lm, 16, 14) && !fingerExtended(lm, 20, 18);
+    }
+    function isPinching(lm) {
+      const wrist = lm[0], midPip = lm[9];
+      const handSize = dist(midPip, wrist) || 0.001;
+      const pinchDist = dist(lm[4], lm[8]);
+      return pinchDist < handSize * 0.38 &&
+             !fingerExtended(lm, 16, 14) && !fingerExtended(lm, 20, 18);
+    }
+    function isDoodling(lm) {
+      return fingerExtended(lm, 8, 6) && fingerExtended(lm, 12, 10) && !fingerExtended(lm, 16, 14);
+    }
+    function isOpenPalm(lm) {
+      return fingerExtended(lm, 8, 6) && fingerExtended(lm, 12, 10) &&
+             fingerExtended(lm, 16, 14) && fingerExtended(lm, 20, 18);
+    }
+    function isFist(lm) {
+      return !fingerExtended(lm, 8, 6) && !fingerExtended(lm, 12, 10) &&
+             !fingerExtended(lm, 16, 14) && !fingerExtended(lm, 20, 18);
+    }
+
+    // ================= Flower species =================
+    // Several distinct petal styles so bouquets look varied and beautiful.
+    const SPECIES = ['classic', 'daisy', 'rose', 'star', 'lotus'];
+
+    function spawnFlower(x, y, sizeMul = 1) {
+      const species = SPECIES[Math.floor(Math.random() * SPECIES.length)];
+      flowers.push({
+        x, y,
+        hue: pickFlowerHue(),
+        hue2: pickFlowerHue(),
+        species,
+        petals: species === 'daisy' ? (10 + Math.floor(Math.random() * 6))
+              : species === 'star' ? (5 + Math.floor(Math.random() * 2))
+              : (6 + Math.floor(Math.random() * 4)),
+        growT: 0,
+        maxScale: (18 + Math.random() * 26) * sizeMul,
+        rotBase: Math.random() * Math.PI * 2,
+        spin: (Math.random() - 0.5) * 0.0006,
+        swayPhase: Math.random() * Math.PI * 2,
+        sparklePhase: Math.random() * Math.PI * 2,
+        life: 1,
+        stage: 'grow'
+      });
+      if (flowers.length > 260) flowers.splice(0, flowers.length - 260);
+    }
+
+    // Plant a little cluster/bouquet around the fingertip instead of a single bloom
+    function spawnBouquet(x, y) {
+      const count = 1 + Math.floor(Math.random() * 3); // 1-3 flowers per trigger
+      spawnFlower(x, y, 1);
+      for (let i = 1; i < count; i++) {
+        const a = Math.random() * Math.PI * 2;
+        const r = 14 + Math.random() * 30;
+        spawnFlower(x + Math.cos(a) * r, y + Math.sin(a) * r, 0.55 + Math.random() * 0.4);
+      }
+    }
+
+    function spawnConstellation(x, y) {
+      const count = 5 + Math.floor(Math.random() * 4);
+      const hue = pickHue();
+      const cluster = [];
+      for (let i = 0; i < count; i++) {
+        const a = Math.random() * Math.PI * 2;
+        const r = 12 + Math.random() * 85;
+        cluster.push({
+          x: x + Math.cos(a) * r,
+          y: y + Math.sin(a) * r,
+          vx: (Math.random() - 0.5) * 0.05,
+          vy: (Math.random() - 0.5) * 0.05,
+          size: 1.4 + Math.random() * 2.4,
+          hue,
+          life: 1,
+          twinkle: Math.random() * Math.PI * 2
+        });
+      }
+      cluster.forEach(s => s.links = cluster);
+      stars.push(...cluster);
+      if (stars.length > 400) stars.splice(0, stars.length - 400);
+    }
+
+    function addRibbonPoint(slot, x, y) {
+      if (!activeRibbon[slot]) activeRibbon[slot] = { points: [], hue: globalHue };
+      const pts = activeRibbon[slot].points;
+      pts.push({ x, y, life: 1 });
+      if (pts.length > 90) pts.shift();
+    }
+    function endRibbon(slot) {
+      const r = activeRibbon[slot];
+      if (r && r.points.length > 2) ribbons.push({ points: r.points, hue: r.hue, life: 1 });
+      activeRibbon[slot] = null;
+    }
+    function endActiveRibbons() { endRibbon('L'); endRibbon('R'); }
+
+    function spawnAuraPulse(x, y, hue) {
+      auraPulses.push({ x, y, r: 6, maxR: 130 + Math.random() * 60, life: 1, hue });
+    }
+
+    function triggerClear(x, y) {
+      flashes.push({ x, y, r: 4, maxR: Math.max(canvasElement.width, canvasElement.height) * 0.75, life: 1 });
+      flowers = []; stars = []; ribbons = []; activeRibbon = { L: null, R: null }; auraPulses = [];
+    }
+
+    // ================= Smooth path helper =================
+    function tracePath(points) {
+      if (points.length < 2) return;
+      ctx.moveTo(points[0].x, points[0].y);
+      for (let i = 1; i < points.length - 1; i++) {
+        const midX = (points[i].x + points[i + 1].x) / 2;
+        const midY = (points[i].y + points[i + 1].y) / 2;
+        ctx.quadraticCurveTo(points[i].x, points[i].y, midX, midY);
+      }
+      const last = points[points.length - 1];
+      ctx.lineTo(last.x, last.y);
+    }
+
+    function drawRibbonStroke(points, hue, globalLife) {
+      if (points.length < 2) return;
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+
+      ctx.beginPath(); tracePath(points);
+      ctx.strokeStyle = `hsla(${hue}, 95%, 70%, ${0.22 * globalLife})`;
+      ctx.lineWidth = 22 * globalLife + 4;
+      ctx.shadowBlur = 30;
+      ctx.shadowColor = `hsla(${hue}, 95%, 65%, ${0.6 * globalLife})`;
+      ctx.stroke();
+
+      ctx.beginPath(); tracePath(points);
+      ctx.strokeStyle = `hsla(${hue}, 95%, 75%, ${0.45 * globalLife})`;
+      ctx.lineWidth = 9 * globalLife + 2;
+      ctx.shadowBlur = 10;
+      ctx.stroke();
+
+      ctx.beginPath(); tracePath(points);
+      ctx.strokeStyle = `hsla(${hue}, 60%, 96%, ${0.9 * globalLife})`;
+      ctx.lineWidth = 2.2 * globalLife + 0.6;
+      ctx.shadowBlur = 0;
+      ctx.stroke();
+
+      ctx.restore();
+    }
+
+    // ================= Flower rendering (per species) =================
+    function petalPath(shape, scale) {
+      // returns nothing; caller sets fill after path is built at origin, petal pointing "up" (-y)
+      ctx.beginPath();
+      if (shape === 'daisy') {
+        ctx.ellipse(0, -scale * 0.62, scale * 0.16, scale * 0.62, 0, 0, Math.PI * 2);
+      } else if (shape === 'star') {
+        ctx.moveTo(0, 0);
+        ctx.lineTo(scale * 0.22, -scale * 0.35);
+        ctx.lineTo(0, -scale * 0.95);
+        ctx.lineTo(-scale * 0.22, -scale * 0.35);
+        ctx.closePath();
+      } else if (shape === 'lotus') {
+        ctx.moveTo(0, 0);
+        ctx.quadraticCurveTo(scale * 0.34, -scale * 0.35, scale * 0.13, -scale * 0.85);
+        ctx.quadraticCurveTo(0, -scale * 0.98, -scale * 0.13, -scale * 0.85);
+        ctx.quadraticCurveTo(-scale * 0.34, -scale * 0.35, 0, 0);
+        ctx.closePath();
+      } else if (shape === 'rose') {
+        ctx.ellipse(0, -scale * 0.42, scale * 0.34, scale * 0.42, 0, 0, Math.PI * 2);
+      } else { // classic
+        ctx.ellipse(0, -scale * 0.55, scale * 0.4, scale * 0.55, 0, 0, Math.PI * 2);
+      }
+    }
+
+    function drawFlower(f, now) {
+      const scale = f.maxScale * (f.species === 'star' ? easeOutBack(f.growT) : easeOutElastic(f.growT));
+      const sway = Math.sin(now * 0.0016 + f.swayPhase) * 0.06;
+      const alpha = f.stage === 'fade' ? clamp(f.life, 0, 1) : 1;
+      if (scale <= 0.5) return;
+
+      ctx.save();
+      ctx.translate(f.x, f.y);
+      ctx.rotate(f.rotBase + sway + f.spin * now);
+      ctx.globalAlpha = alpha;
+
+      // soft halo behind the bloom
+      const halo = ctx.createRadialGradient(0, 0, 0, 0, 0, scale * 2.3);
+      halo.addColorStop(0, `hsla(${f.hue}, 100%, 82%, 0.4)`);
+      halo.addColorStop(1, `hsla(${f.hue}, 100%, 60%, 0)`);
+      ctx.fillStyle = halo;
+      ctx.beginPath();
+      ctx.arc(0, 0, scale * 2.3, 0, Math.PI * 2);
+      ctx.fill();
+
+      if (f.species === 'rose') {
+        // spiral layered rose: several rings of overlapping petals, inner rings smaller & lighter
+        const rings = 3;
+        for (let ring = rings; ring >= 1; ring--) {
+          const ringScale = scale * (0.45 + ring * 0.2);
+          const petalsInRing = f.petals - ring;
+          const twist = ring * 0.5;
+          for (let p = 0; p < petalsInRing; p++) {
+            const angle = (Math.PI * 2 / petalsInRing) * p + twist;
+            ctx.save();
+            ctx.rotate(angle);
+            petalPath('rose', ringScale);
+            const lightness = 55 + ring * 10;
+            const grad = ctx.createLinearGradient(0, 0, 0, -ringScale);
+            grad.addColorStop(0, `hsla(${f.hue}, 85%, ${lightness - 15}%, 0.95)`);
+            grad.addColorStop(1, `hsla(${f.hue2}, 90%, ${lightness + 15}%, 0.95)`);
+            ctx.fillStyle = grad;
+            ctx.fill();
+            ctx.restore();
+          }
+        }
+      } else {
+        for (let p = 0; p < f.petals; p++) {
+          const angle = (Math.PI * 2 / f.petals) * p;
+          ctx.save();
+          ctx.rotate(angle);
+          petalPath(f.species, scale);
+          const grad = ctx.createLinearGradient(0, 0, 0, -scale);
+          grad.addColorStop(0, `hsla(${f.hue}, 95%, 62%, 0.95)`);
+          grad.addColorStop(0.55, `hsla(${f.hue}, 92%, 72%, 0.9)`);
+          grad.addColorStop(1, `hsla(${f.hue2}, 100%, 90%, 0.85)`);
+          ctx.fillStyle = grad;
+          ctx.fill();
+          ctx.restore();
+        }
+      }
+
+      // center
+      const centerR = scale * (f.species === 'daisy' ? 0.22 : 0.26);
+      const center = ctx.createRadialGradient(0, 0, 0, 0, 0, centerR);
+      if (f.species === 'daisy') {
+        center.addColorStop(0, 'rgba(255,240,150,1)');
+        center.addColorStop(1, 'rgba(255,190,60,0)');
+      } else {
+        center.addColorStop(0, 'rgba(255,255,235,1)');
+        center.addColorStop(1, 'rgba(255,225,150,0)');
+      }
+      ctx.fillStyle = center;
+      ctx.beginPath();
+      ctx.arc(0, 0, centerR, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.restore();
+
+      // gentle sparkles orbiting a fully-bloomed flower
+      if (f.stage !== 'grow') {
+        const sparkleCount = 3;
+        for (let i = 0; i < sparkleCount; i++) {
+          const sAngle = f.sparklePhase + now * 0.0011 + (Math.PI * 2 / sparkleCount) * i;
+          const sr = scale * 1.35;
+          const sx = f.x + Math.cos(sAngle) * sr;
+          const sy = f.y + Math.sin(sAngle) * sr * 0.7;
+          const tw = 0.5 + 0.5 * Math.sin(now * 0.006 + i * 2);
+          ctx.save();
+          ctx.globalCompositeOperation = 'lighter';
+          ctx.globalAlpha = alpha * tw;
+          ctx.fillStyle = `hsla(${f.hue}, 100%, 92%, 1)`;
+          ctx.beginPath();
+          ctx.arc(sx, sy, 1.6, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
+      }
+    }
+
+    function updateAndDrawFlowers(dt) {
+      const now = performance.now();
+      flowers.forEach(f => {
+        if (f.stage === 'grow') {
+          f.growT += dt * 0.0026;
+          if (f.growT >= 1) { f.growT = 1; f.stage = 'hold'; f.holdStart = now; }
+        } else if (f.stage === 'hold') {
+          if (now - f.holdStart > 2200) f.stage = 'fade';
+        } else {
+          f.life -= dt * 0.0006;
+        }
+      });
+      flowers = flowers.filter(f => f.life > 0);
+
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      flowers.forEach(f => drawFlower(f, now));
+      ctx.restore();
+    }
+
+    function updateAndDrawStars(dt) {
+      const now = performance.now();
+      stars.forEach(s => {
+        s.life -= dt * 0.00035;
+        s.x += s.vx * dt * 0.06;
+        s.y += s.vy * dt * 0.06;
+        s.twinkle += dt * 0.0032;
+      });
+      stars = stars.filter(s => s.life > 0);
+
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      const seenLinks = new Set();
+      stars.forEach(s => {
+        if (!s.links || seenLinks.has(s.links)) return;
+        seenLinks.add(s.links);
+        ctx.beginPath();
+        s.links.forEach((o, i) => (i === 0 ? ctx.moveTo(o.x, o.y) : ctx.lineTo(o.x, o.y)));
+        ctx.closePath();
+        ctx.strokeStyle = `hsla(${s.hue}, 100%, 82%, ${0.16 * s.life})`;
+        ctx.lineWidth = 1;
+        ctx.stroke();
+      });
+      stars.forEach(s => {
+        const flicker = 0.55 + Math.sin(s.twinkle) * 0.45;
+        const r = Math.max(s.size * flicker * s.life * 2.2, 0.4);
+        const glow = ctx.createRadialGradient(s.x, s.y, 0, s.x, s.y, r * 4.5);
+        glow.addColorStop(0, `hsla(${s.hue}, 100%, 92%, ${s.life})`);
+        glow.addColorStop(0.45, `hsla(${s.hue}, 100%, 70%, ${s.life * 0.5})`);
+        glow.addColorStop(1, `hsla(${s.hue}, 100%, 60%, 0)`);
+        ctx.fillStyle = glow;
+        ctx.beginPath();
+        ctx.arc(s.x, s.y, r * 4.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = `hsla(${s.hue}, 100%, 96%, ${s.life})`;
+        ctx.beginPath();
+        ctx.arc(s.x, s.y, r, 0, Math.PI * 2);
+        ctx.fill();
+      });
+      ctx.restore();
+    }
+
+    function updateAndDrawDoodle(dt) {
+      ['L', 'R'].forEach(slot => {
+        const r = activeRibbon[slot];
+        if (r) drawRibbonStroke(r.points, r.hue, 1);
+      });
+      ribbons.forEach(r => { r.life -= dt * 0.0006; });
+      ribbons = ribbons.filter(r => r.life > 0);
+      ribbons.forEach(r => drawRibbonStroke(r.points, r.hue, clamp(r.life, 0, 1)));
+    }
+
+    function updateAndDrawAura(dt) {
+      auraPulses.forEach(p => { p.r += dt * 0.09; p.life = 1 - p.r / p.maxR; });
+      auraPulses = auraPulses.filter(p => p.life > 0);
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      auraPulses.forEach(p => {
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+        ctx.strokeStyle = `hsla(${p.hue}, 100%, 80%, ${0.5 * p.life})`;
+        ctx.lineWidth = 2.5;
+        ctx.shadowBlur = 18;
+        ctx.shadowColor = `hsla(${p.hue}, 100%, 70%, ${0.6 * p.life})`;
+        ctx.stroke();
+      });
+      ctx.restore();
+    }
+
+    function updateAndDrawFlashes(dt) {
+      flashes.forEach(f => { f.r += dt * 1.4; f.life = 1 - f.r / f.maxR; });
+      flashes = flashes.filter(f => f.life > 0);
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      flashes.forEach(f => {
+        const grad = ctx.createRadialGradient(f.x, f.y, 0, f.x, f.y, f.r);
+        grad.addColorStop(0, `rgba(255,255,255,${0.5 * f.life})`);
+        grad.addColorStop(0.5, `rgba(210,180,255,${0.25 * f.life})`);
+        grad.addColorStop(1, 'rgba(210,180,255,0)');
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(f.x, f.y, f.r, 0, Math.PI * 2);
+        ctx.fill();
+      });
+      ctx.restore();
+    }
+
+    // fist-hold tracking so a quick fist doesn't accidentally wipe everything
+    const fistHold = { L: 0, R: 0 };
+    const FIST_HOLD_MS = 550;
+    const cooldown = { flower: {}, star: {} };
+
+    function handleHand(lm, slot, now, dt) {
+      const tip = lm[8];
+      const x = tip.x * canvasElement.width;
+      const y = tip.y * canvasElement.height;
+
+      drawGestureRing(lm, x, y, now);
+
+      if (mode === 'flower') {
+        if (isPointing(lm)) {
+          const key = slot;
+          if (!cooldown.flower[key] || now - cooldown.flower[key] > 130) {
+            spawnBouquet(x, y);
+            cooldown.flower[key] = now;
+          }
+        }
+      } else if (mode === 'star') {
+        if (isPinching(lm)) {
+          const key = slot;
+          if (!cooldown.star[key] || now - cooldown.star[key] > 420) {
+            const px = ((lm[4].x + lm[8].x) / 2) * canvasElement.width;
+            const py = ((lm[4].y + lm[8].y) / 2) * canvasElement.height;
+            spawnConstellation(px, py);
+            cooldown.star[key] = now;
+          }
+        }
+      } else if (mode === 'doodle') {
+        if (isDoodling(lm)) addRibbonPoint(slot, x, y);
+        else if (activeRibbon[slot]) endRibbon(slot);
+      } else if (mode === 'aura') {
+        if (isOpenPalm(lm)) {
+          const palm = lm[9];
+          const px = palm.x * canvasElement.width;
+          const py = palm.y * canvasElement.height;
+          if (Math.random() < dt * 0.006) spawnAuraPulse(px, py, pickHue());
+        }
+      }
+
+      if (isFist(lm)) {
+        fistHold[slot] += dt;
+        if (fistHold[slot] > FIST_HOLD_MS) {
+          const wrist = lm[0];
+          triggerClear(wrist.x * canvasElement.width, wrist.y * canvasElement.height);
+          fistHold[slot] = -1000;
+        }
+      } else {
+        fistHold[slot] = 0;
+      }
+    }
+
+    function drawGestureRing(lm, x, y, now) {
+      let active = false, hue = 200;
+      if (mode === 'flower' && isPointing(lm)) { active = true; hue = 330; }
+      else if (mode === 'star' && isPinching(lm)) { active = true; hue = 45; }
+      else if (mode === 'doodle' && isDoodling(lm)) { active = true; hue = 190; }
+      else if (mode === 'aura' && isOpenPalm(lm)) { active = true; hue = 265; }
+
+      const pulse = 1 + Math.sin(now * 0.008) * 0.15;
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.beginPath();
+      ctx.arc(x, y, (active ? 10 : 6) * pulse, 0, Math.PI * 2);
+      ctx.strokeStyle = active ? `hsla(${hue}, 100%, 75%, 0.8)` : 'rgba(255,255,255,0.25)';
+      ctx.lineWidth = active ? 2.5 : 1.2;
+      ctx.shadowBlur = active ? 12 : 0;
+      ctx.shadowColor = `hsla(${hue}, 100%, 70%, 0.8)`;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // ================= Camera-quality-preserving draw (cover fit, no tint) =================
+    function drawCameraFrame(image) {
+      const cw = canvasElement.width, ch = canvasElement.height;
+      const iw = image.width || image.videoWidth;
+      const ih = image.height || image.videoHeight;
+      if (!iw || !ih) { ctx.drawImage(image, 0, 0, cw, ch); return; }
+
+      const scale = Math.max(cw / iw, ch / ih); // cover-fit: fills screen, crops overflow, keeps full sharpness
+      const dw = iw * scale, dh = ih * scale;
+      const dx = (cw - dw) / 2, dy = (ch - dh) / 2;
+      ctx.drawImage(image, dx, dy, dw, dh);
+    }
+
+    // ================= Frame loop =================
+    let lastT = performance.now();
+
+    function onResults(results) {
+      const now = performance.now();
+      const dt = clamp(now - lastT, 0, 48);
+      lastT = now;
+      globalHue = (globalHue + dt * 0.02) % 360;
+
+      ctx.clearRect(0, 0, canvasElement.width, canvasElement.height);
+
+      if (results.image) {
+        drawCameraFrame(results.image); // true camera colors, no dark overlay
+      } else {
+        ctx.fillStyle = '#000';
+        ctx.fillRect(0, 0, canvasElement.width, canvasElement.height);
+      }
+
+      if (results.multiHandLandmarks && results.multiHandLandmarks.length) {
+        statusEl.textContent = `Tracking ${results.multiHandLandmarks.length} hand${results.multiHandLandmarks.length > 1 ? 's' : ''}`;
+        results.multiHandLandmarks.forEach((lm, i) => {
+          const handedness = results.multiHandedness && results.multiHandedness[i];
+          const slot = handedness && handedness.label === 'Left' ? 'R' : 'L';
+          handleHand(lm, slot, now, dt);
+        });
+      } else {
+        statusEl.textContent = 'No hand detected';
+        endActiveRibbons();
+      }
+
+      updateAndDrawFlowers(dt);
+      updateAndDrawStars(dt);
+      updateAndDrawDoodle(dt);
+      updateAndDrawAura(dt);
+      updateAndDrawFlashes(dt);
+
+      loadingEl.classList.add('hidden');
+    }
+
+    // ================= Mouse / touch fallback =================
+    let mouseFallbackActive = false;
+    let mouse = { x: 0, y: 0, down: false };
+
+    function bindMouseFallback() {
+      window.addEventListener('mousemove', e => { mouse.x = e.clientX; mouse.y = e.clientY; });
+      window.addEventListener('mousedown', () => { mouse.down = true; });
+      window.addEventListener('mouseup', () => { mouse.down = false; if (mode === 'doodle') endRibbon('L'); });
+      window.addEventListener('contextmenu', e => { e.preventDefault(); triggerClear(mouse.x, mouse.y); });
+    }
+
+    function mouseFallbackLoop() {
+      requestAnimationFrame(mouseFallbackLoop);
+      if (!mouseFallbackActive) return;
+
+      const now = performance.now();
+      const dt = clamp(now - lastT, 0, 48);
+      lastT = now;
+      globalHue = (globalHue + dt * 0.02) % 360;
+
+      ctx.clearRect(0, 0, canvasElement.width, canvasElement.height);
+      ctx.fillStyle = '#000';
+      ctx.fillRect(0, 0, canvasElement.width, canvasElement.height);
+
+      if (mouse.down) {
+        if (mode === 'flower' && (!cooldown.flower.M || now - cooldown.flower.M > 130)) {
+          spawnBouquet(mouse.x, mouse.y);
+          cooldown.flower.M = now;
+        } else if (mode === 'star' && (!cooldown.star.M || now - cooldown.star.M > 420)) {
+          spawnConstellation(mouse.x, mouse.y);
+          cooldown.star.M = now;
+        } else if (mode === 'doodle') {
+          addRibbonPoint('L', mouse.x, mouse.y);
+        } else if (mode === 'aura' && Math.random() < dt * 0.006) {
+          spawnAuraPulse(mouse.x, mouse.y, pickHue());
+        }
+      }
+
+      updateAndDrawFlowers(dt);
+      updateAndDrawStars(dt);
+      updateAndDrawDoodle(dt);
+      updateAndDrawAura(dt);
+      updateAndDrawFlashes(dt);
+
+      loadingEl.classList.add('hidden');
+    }
+
+    function startMouseFallback() {
+      statusEl.textContent = 'No camera — mouse mode';
+      hintEl.textContent = 'Click & hold to cast • drag to doodle • right-click to clear';
+      canvasElement.style.transform = 'none';
+      mouseFallbackActive = true;
+      bindMouseFallback();
+      mouseFallbackLoop();
+    }
+
+    // ================= Boot =================
+    try {
+      const hands = new Hands({
+        locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+      });
+      hands.setOptions({
+        maxNumHands: 2,
+        modelComplexity: 1,
+        minDetectionConfidence: 0.65,
+        minTrackingConfidence: 0.65
+      });
+      hands.onResults(onResults);
+
+      // Request a high-resolution feed so the camera looks sharp, not just the UI canvas.
+      const camera = new Camera(videoElement, {
+        onFrame: async () => { await hands.send({ image: videoElement }); },
+        width: 1920,
+        height: 1080
+      });
+      camera.start().catch(startMouseFallback);
+    } catch (err) {
+      startMouseFallback();
+    }
+  })();
+  </script>
+</body>
+</html>
